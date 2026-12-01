@@ -26,6 +26,7 @@ from farsim_py.fast_event_rate import (
     _trigger_stats_triggered_mean_numba,
     compute_event_rate,
 )
+from farsim_py.physics import ENERGY_EXPONENT, REFERENCE_ENERGY_EEV, energy_amplitude_scale
 from farsim_py.io_utils import read_layout_positions
 from farsim_py.physics import largest_contour_polygon
 from farsim_waveform import FARSimAPI, adc_filter_metadata, apply_adc_iir_fir, build_adc_noise_library, default_l1_config
@@ -36,7 +37,7 @@ FARSIM_ROOT = Path(os.environ.get("FARSIM_ROOT", Path(__file__).resolve().parent
 DATA_ROOT = Path(os.environ.get("FARSIM_DATA_ROOT", FARSIM_ROOT / "data" / "StshpOutbox_XDS"))
 DEFAULT_LAYOUT_PATH = DATA_ROOT / "layout" / "gp65" / "gp65_centered_mean.txt"
 OUTPUT_DIR = FARSIM_ROOT / "farsim_waveform_py" / "outputs" / "gp65_fullbin_adaptive_modes"
-REFERENCE_EEV = 0.316
+REFERENCE_EEV = REFERENCE_ENERGY_EEV
 
 _WORKER: dict[str, Any] = {}
 
@@ -151,11 +152,12 @@ def main() -> None:
         "layout_name": layout_name,
         "method": (
             f"{layout_name} full-bin adaptive scan. For each theta/phi, signal-only RFChain traces are computed at "
-            f"{REFERENCE_EEV:g} EeV and scaled linearly with energy. Voltage threshold contours use "
+            f"{REFERENCE_EEV:g} EeV and scaled with energy exponent {ENERGY_EXPONENT}. Voltage threshold contours use "
             "adaptive refinement around all scaled threshold levels. L1 maps add reusable RFChain ADC-noise "
             "traces to scaled signal traces before applying the AERA-like trigger."
         ),
         "reference_eev": REFERENCE_EEV,
+        "energy_scaling_exponent": ENERGY_EXPONENT,
         "energy_log10_eV": energy_log.tolist(),
         "theta_values": theta_values.tolist(),
         "phi_values": phi_values.tolist(),
@@ -447,7 +449,7 @@ def _run_direction(job: tuple[int, int]) -> dict[str, Any]:
     theta, phi = job
     start = time.time()
     energy_eev = _WORKER["energy_eev"]
-    scales = energy_eev / REFERENCE_EEV
+    scales = energy_amplitude_scale(energy_eev)
 
     if _WORKER["legacy_regular_contours"]:
         coarse_xy = _WORKER["xy"]

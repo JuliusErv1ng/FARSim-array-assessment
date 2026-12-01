@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .io_utils import load_mat_file
-from .physics import FieldLibrary, MIXED_TEMPLATE_NAME, field_library_from_cache, rotate_xmax, shower_to_ground_vector
+from .physics import energy_amplitude_scale, FieldLibrary, MIXED_TEMPLATE_NAME, field_library_from_cache, rotate_xmax, shower_to_ground_vector
 
 
 DEFAULT_DATA_ROOT = Path("/Volumes/T7/FARSim/from mapx/StshpOutbox_XDS")
@@ -62,7 +62,7 @@ def compute_field_footprint(
         rq_now=library.rq[:, theta_index],
         signed_superposition=signed_superposition,
     )
-    amplitude_ratio = energy_eev / 0.316
+    amplitude_ratio = energy_amplitude_scale(energy_eev)
     field_vector = field_vector * amplitude_ratio
     field_peak = field_peak * amplitude_ratio
     return FieldFootprint(

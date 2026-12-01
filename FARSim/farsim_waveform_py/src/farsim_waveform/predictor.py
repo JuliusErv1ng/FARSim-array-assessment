@@ -12,6 +12,7 @@ from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator, gridd
 from farsim_py.io_utils import load_mat_file
 from farsim_py.physics import (
     FieldLibrary,
+    energy_amplitude_scale,
     MIXED_TEMPLATE_NAME,
     field_library_from_cache,
     rotate_xmax,
@@ -159,7 +160,7 @@ class FARSimWaveformPredictor:
         if energy_eev <= 0.0:
             raise ValueError("energy_eev must be positive.")
         log_energy_ev = float(np.log10(energy_eev * 1.0e18))
-        amplitude_ratio = energy_eev / 0.316
+        amplitude_ratio = energy_amplitude_scale(energy_eev)
 
         geomagnetic_ratio = self._geomagnetic_ratio(theta_deg=float(theta_deg), phi_deg=float(phi_deg), library=library)
         # Keep Xmax fixed at the reference geometry stored in the FARSim cache.
@@ -274,7 +275,7 @@ class FARSimWaveformPredictor:
         energy_eev = float(energy_eev)
         if energy_eev <= 0.0:
             raise ValueError("energy_eev must be positive.")
-        amplitude_ratio = energy_eev / 0.316
+        amplitude_ratio = energy_amplitude_scale(energy_eev)
         log_energy_ev = float(np.log10(energy_eev * 1.0e18))
 
         geomagnetic_ratio = self._geomagnetic_ratio(theta_deg=float(theta_deg), phi_deg=float(phi_deg), library=library)

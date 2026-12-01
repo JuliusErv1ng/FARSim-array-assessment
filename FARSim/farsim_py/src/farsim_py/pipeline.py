@@ -8,7 +8,7 @@ from scipy.interpolate import interp1d
 from .config import PipelineConfig
 from .efficiency import trigger_efficiency
 from .io_utils import build_output_path, load_mat_file, read_flux_curve, read_layout_positions, save_mat_file
-from .physics import FieldLibrary, build_field_library, largest_contour_polygon, rotate_xmax, shower_to_ground
+from .physics import energy_amplitude_scale, FieldLibrary, build_field_library, largest_contour_polygon, rotate_xmax, shower_to_ground
 
 
 def run_pipeline(config: PipelineConfig, seed: int = 12345) -> dict[str, object]:
@@ -30,7 +30,7 @@ def run_pipeline(config: PipelineConfig, seed: int = 12345) -> dict[str, object]
     xmax_grid = np.empty((len(energy_values), len(theta_values), len(phi_values), 3), dtype=float)
 
     for energy_idx, energy in enumerate(energy_values):
-        ratio_energy = (10.0**energy) / (0.316 * 1e18)
+        ratio_energy = energy_amplitude_scale(10.0**energy / 1e18)
         for theta_idx, theta in enumerate(theta_values):
             lib_angle = np.array(
                 [

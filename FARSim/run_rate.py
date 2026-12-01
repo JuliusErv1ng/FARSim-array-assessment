@@ -52,8 +52,8 @@ def main():
     env.update(FARSIM_ROOT=str(ROOT), FARSIM_DATA_ROOT=str(ROOT/'data'),
         FARSIM_NATIVE_RFCHAIN_FORWARD=str(ROOT/'native_rfchain/batch_forward_rfchain_save_mat.py'),
         FARSIM_NATIVE_RFCHAIN_PARAMS=str(response),
-        FARSIM_KERNEL_TEMPLATE_MODEL=str(ROOT/'farsim_waveform_py/models/kernel_trace_template_model_raw_full2500_1999x05ns.npz'),
-        FARSIM_RING_FOCUSED_KERNEL_TEMPLATE_MODEL=str(ROOT/'farsim_waveform_py/models/kernel_trace_template_model_ring_focused_full2500_1999x05ns.npz'),
+        FARSIM_KERNEL_TEMPLATE_MODEL=str(ROOT/'farsim_waveform_py/models/kernel_trace_template_model_raw_1999x05ns.npz'),
+        FARSIM_RING_FOCUSED_KERNEL_TEMPLATE_MODEL=str(ROOT/'farsim_waveform_py/models/kernel_trace_template_model_ring_focused_1999x05ns.npz'),
         FARSIM_RING_METRICS=str(ROOT/'data/pulse_width_metrics_raw.csv'),
         MPLBACKEND='Agg', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
     env['PYTHONPATH'] = os.pathsep.join(str(ROOT/p) for p in

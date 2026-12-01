@@ -33,6 +33,7 @@ verify_bundle.py 按 SHA256SUMS.json 核对交付文件的完整性；check-only
   python run_rate.py configs/gp80_custom.json --check-only
   python run_rate.py configs/gp80_custom.json
 
+v1.0.1 幅度与波形均来自 Layout2024June920 原生 0.5 ns 电场。幅度库使用 50–200 MHz、未重采样的质子和铁核四臂参考场；通用与环区波形库分别含 8380 和 32000 条台站波形。
 粒子比例无需填写。程序从包内读取质子和铁核等权的峰值电场及 Xmax 参考库；配置中的 description 仅用于说明，不改变所用模板。
 
 二、逐步追踪代码
@@ -101,7 +102,7 @@ workers=2 是保守起点。EFL 文件约1 GB，加载后每个进程还占用�
 core-samples=5000 是每个方向的芯位随机抽样数；core-margin-m=5000 加到阵列最远站的半径上，得到抽样圆半径。采样面积不能只按阵列外接圆面积计算。
 grid-extent-m=14000 是足迹采样的方形半宽；coarse-grid-size=15 是每轴初始采样数；target-cell-size-m=250、max-refine-points=160、max-safe-sample-points=12000 控制自适应加密。接近边界、达到采样上限或大天顶角长足迹时，增大范围并检查收敛。
 theta-start=45、theta-stop=88 对应44个1度积分单元，即45至89度；每个整数是积分单元的下界。phi-start=0、phi-stop=340、phi-step=20 覆盖360度方位。避免同时包含0和360。改变方位步长时应满足完整360度覆盖，局部角度扫描的结果只是局部事例率。
-能量下界固定为 log10(E/eV)=16.0至18.0，步长0.1；最后积分区间为18.0至18.1。信号在0.316 EeV计算并按 E/0.316 EeV 线性放大。更改能量范围要修改 drivers/adaptive_rate.py 的能量网格，并记录配置。
+能量下界固定为 log10(E/eV)=16.0至18.0，步长0.1；最后积分区间为18.0至18.1。信号在0.316 EeV计算并按 (E / 0.316 EeV)^1.035 缩放振幅。更改能量范围要修改 drivers/adaptive_rate.py 的能量网格，并记录配置。
 
 4. 两种输出的含义
 voltage_threshold_daily_rate：信号电压峰值阈值条件下的阵列事例率，day^-1。默认 filter-vpeak=true，使用数字滤波后的 X/Y 波形绝对峰值，threshold-uv=6540，单位微伏，不是微伏每米，也不是 ADC 计数。

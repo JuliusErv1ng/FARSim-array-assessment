@@ -18,7 +18,7 @@ DEFAULT_KERNEL_TEMPLATE_MODEL = Path(
         "FARSIM_KERNEL_TEMPLATE_MODEL",
         Path(__file__).resolve().parents[2]
         / "models"
-        / "kernel_trace_template_model_raw_full2500_1999x05ns.npz",
+        / "kernel_trace_template_model_raw_1999x05ns.npz",
     )
 )
 DEFAULT_RING_FOCUSED_KERNEL_TEMPLATE_MODEL = (
@@ -27,7 +27,7 @@ DEFAULT_RING_FOCUSED_KERNEL_TEMPLATE_MODEL = (
             "FARSIM_RING_FOCUSED_KERNEL_TEMPLATE_MODEL",
             Path(__file__).resolve().parents[2]
             / "models"
-            / "kernel_trace_template_model_ring_focused_full2500_1999x05ns.npz",
+            / "kernel_trace_template_model_ring_focused_1999x05ns.npz",
         )
     )
 )

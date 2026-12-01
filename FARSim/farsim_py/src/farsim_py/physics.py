@@ -11,6 +11,14 @@ from matplotlib import pyplot as plt
 from scipy.interpolate import RegularGridInterpolator, griddata
 
 
+ENERGY_EXPONENT = 1.035
+REFERENCE_ENERGY_EEV = 0.316
+
+
+def energy_amplitude_scale(energy_eev):
+    return (energy_eev / REFERENCE_ENERGY_EEV) ** ENERGY_EXPONENT
+
+
 @dataclass(slots=True)
 class FieldLibrary:
     """Reference lateral field templates.
