@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from .peak_reference import peak_ratio
+import hashlib
 import os
+from zipfile import BadZipFile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .templates import normalize_template
 
@@ -88,18 +91,70 @@ class KernelTemplateModel:
     bandwidth_scale: float
     _band_features: np.ndarray | None = field(default=None, init=False, repr=False)
 
+    _search_index: tuple | None = field(default=None, init=False, repr=False)
+
+    def _neighbors(self, train, query, omit, k):
+        """Exact search with the original full selection for ambiguous boundaries."""
+        selected = None
+        if k < len(train) and not omit.all() and np.isfinite(query).all():
+            cache = self._search_index
+            if cache is None or cache[0] is not train or not np.array_equal(cache[1], omit):
+                features = train[:, ~omit]
+                tree = cKDTree(features) if np.isfinite(features).all() else None
+                self._search_index = cache = (train, omit.copy(), tree)
+            tree = cache[2]
+            if tree is not None:
+                distances, indices = tree.query(query[~omit], k=k + 1, eps=0.0)
+                # At ties the original argpartition determines which trace is kept.
+                if (np.isfinite(distances[-1]) and
+                        distances[-1] - distances[-2] > 1e-12 * max(1., distances[-1])):
+                    selected = indices[:k]
+
+        # Preserve the original feature order, squared metric and kernel weights.
+        delta = (train if selected is None else train[selected]) - query
+        delta[:, omit] = 0.
+        d2 = np.sum(delta * delta, axis=1)
+        if selected is None:
+            idx = np.argpartition(d2, k - 1)[:k]
+            return idx, d2[idx]
+        return selected, d2
+
+    def _ratio_key(self):
+        # Include the exact ordered samples and filter implementation, not just filenames.
+        h = hashlib.sha256(Path(__file__).with_name("peak_reference.py").read_bytes())
+        for x in (self.t_axis_ns, self.train_shapes):
+            h.update(str((x.shape, x.dtype.str)).encode())
+            h.update(np.ascontiguousarray(x).view(np.uint8))
+        return h.hexdigest()
+
+    def _compute_ratios(self):
+        ratios = np.empty(len(self.train_shapes))
+        for start in range(0, len(ratios), 256):
+            block = slice(start, start + 256)
+            ratios[block] = peak_ratio(self.train_shapes[block], self.t_axis_ns)
+        if not np.isfinite(ratios).all() or np.any(ratios <= 0):
+            raise ValueError("Invalid reference-band template")
+        return ratios
+
+    def _band_ratios(self):
+        # Read-only optional sidecar. Custom, modified and subset models still work.
+        try:
+            with np.load(self.path.with_suffix(".ratios.npz"), allow_pickle=False) as cache:
+                r = cache["ratios"]
+                if (r.shape == (len(self.train_shapes),) and r.dtype == np.float64
+                        and np.isfinite(r).all() and np.all(r > 0)
+                        and cache["key"].item() == self._ratio_key()
+                        and cache["digest"].item() == hashlib.sha256(r.tobytes()).hexdigest()):
+                    return r
+        except (OSError, KeyError, ValueError, EOFError, BadZipFile):
+            pass
+        return self._compute_ratios()
+
     def _features_for_band(self):
-        # Convert each training peak using its OWN normalized scalar trace.
-        # Keep fitted metric weights and NPZ data unchanged. Compute once per model.
         if self._band_features is None:
             features = self.train_features_std.copy()
             j = self.feature_names.index("log10_peak")
-            for start in range(0, len(features), 256):
-                block = slice(start, start + 256)
-                ratios = peak_ratio(self.train_shapes[block], self.t_axis_ns)
-                if not np.isfinite(ratios).all() or np.any(ratios <= 0):
-                    raise ValueError("Invalid reference-band template")
-                features[block, j] += np.log10(ratios) / self.feature_sd[j]
+            features[:, j] += np.log10(self._band_ratios()) / self.feature_sd[j]
             self._band_features = features
         return self._band_features
 
@@ -132,12 +187,8 @@ class KernelTemplateModel:
                          for name, sd in zip(self.feature_names, self.feature_sd)])
         query = np.divide(feature-self.feature_mu, self.feature_sd,
                           out=np.zeros_like(feature), where=~omit)
-        delta = train - query
-        delta[:, omit] = 0.
-        d2 = np.sum(delta * delta, axis=1)
-        k = max(1, min(int(neighbors or self.default_neighbors), len(d2)))
-        idx = np.argpartition(d2, k - 1)[:k]
-        local_d2 = d2[idx]
+        k = max(1, min(int(neighbors or self.default_neighbors), len(train)))
+        idx, local_d2 = self._neighbors(train, query, omit, k)
         bandwidth = max(float(np.median(local_d2)) * self.bandwidth_scale, 1e-8)
         weights = np.exp(-0.5 * local_d2 / bandwidth)
         weights /= max(float(np.sum(weights)), 1e-12)

@@ -79,22 +79,7 @@ def aera_voltage_trigger(
     """Apply an AERA-inspired L1 trigger to a station voltage trace."""
 
     cfg = config or AERAVoltageTriggerConfig()
-    time = np.asarray(t_ns, dtype=float).reshape(-1)
-    voltage = np.asarray(voltage_uv, dtype=float)
-    if voltage.ndim == 1:
-        voltage = voltage[:, None]
-    if voltage.ndim != 2:
-        raise ValueError("voltage_uv must be one- or two-dimensional.")
-    if voltage.shape[0] != time.size:
-        raise ValueError("t_ns and voltage_uv must have the same length.")
-    if np.any(np.diff(time) <= 0.0):
-        raise ValueError("t_ns must be strictly increasing.")
-    channel_indices = _trigger_channel_indices(cfg.trigger_channel, voltage.shape[1])
-    if channel_indices is not None:
-        voltage = voltage[:, channel_indices]
-    if cfg.channel_logic not in {"or", "and"}:
-        raise ValueError("channel_logic must be 'or' or 'and'.")
-
+    time, voltage = _prepare_voltage(t_ns, voltage_uv, cfg)
     triggered_channels = np.zeros(voltage.shape[1], dtype=bool)
     crossing_counts = np.zeros(voltage.shape[1], dtype=int)
     trigger_times: list[float] = []
@@ -113,6 +98,35 @@ def aera_voltage_trigger(
         peak_voltage_uv=float(np.max(np.abs(voltage))),
         crossing_counts=crossing_counts,
     )
+
+
+def _prepare_voltage(t_ns, voltage_uv, cfg):
+    time = np.asarray(t_ns, dtype=float).reshape(-1)
+    voltage = np.asarray(voltage_uv, dtype=float)
+    if voltage.ndim == 1:
+        voltage = voltage[:, None]
+    if voltage.ndim != 2:
+        raise ValueError("voltage_uv must be one- or two-dimensional.")
+    if voltage.shape[0] != time.size:
+        raise ValueError("t_ns and voltage_uv must have the same length.")
+    if np.any(np.diff(time) <= 0.0):
+        raise ValueError("t_ns must be strictly increasing.")
+    channel_indices = _trigger_channel_indices(cfg.trigger_channel, voltage.shape[1])
+    if channel_indices is not None:
+        voltage = voltage[:, channel_indices]
+    if cfg.channel_logic not in {"or", "and"}:
+        raise ValueError("channel_logic must be 'or' or 'and'.")
+
+    return time, voltage
+
+
+def station_triggers(t_ns, voltage_uv, cfg, thresholds):
+    """Evaluate one noisy trace at all distinct threshold pairs."""
+    time, voltage = _prepare_voltage(t_ns, voltage_uv, cfg)
+    signals = [_baseline_subtracted_signal(v, cfg) for v in voltage.T]
+    combine = any if cfg.channel_logic == "or" else all
+    return np.array([combine(_signal_trigger(time, x, cfg, t1, t2)[0] for x in signals)
+                     for t1, t2 in thresholds], dtype=bool)
 
 
 def _trigger_channel_indices(trigger_channel: int | Sequence[int] | None, n_channels: int) -> list[int] | None:
@@ -139,6 +153,10 @@ def _channel_trigger(
     signal = _baseline_subtracted_signal(voltage_uv, cfg)
     t1 = float(cfg.threshold_t1_uv)
     t2 = float(cfg.threshold_t2_uv if cfg.threshold_t2_uv is not None else 0.75 * cfg.threshold_t1_uv)
+    return _signal_trigger(t_ns, signal, cfg, t1, t2)
+
+
+def _signal_trigger(t_ns, signal, cfg, t1, t2):
     t1_crossings = _rising_crossing_indices(signal, t1)
     if cfg.signal_window_ns is not None:
         lo_sig, hi_sig = cfg.signal_window_ns
@@ -146,6 +164,7 @@ def _channel_trigger(
     if t1_crossings.size == 0:
         return False, None, 0
 
+    t2_crossings = _rising_crossing_indices(signal, t2)
     for idx in t1_crossings:
         t_cross = float(t_ns[idx])
         tprev_ns = float(cfg.tprev_ns)
@@ -158,7 +177,6 @@ def _channel_trigger(
         if previous.size:
             continue
 
-        t2_crossings = _rising_crossing_indices(signal, t2)
         # Include the T2 crossing that belongs to the same pulse, which can
         # happen shortly before T1 when T2 < T1.
         lo = t_cross - cfg.tc_max_ns

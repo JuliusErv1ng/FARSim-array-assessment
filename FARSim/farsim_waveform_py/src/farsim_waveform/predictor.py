@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterable
 
 import numpy as np
-from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator, griddata
+from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 
 from farsim_py.io_utils import load_mat_file
 from farsim_py.physics import (
@@ -127,6 +127,7 @@ class FARSimWaveformPredictor:
             kernel_model_path=kernel_model_path,
             mlp_model_path=mlp_model_path,
         )
+        self._ground_cache = None
         self._field_library: FieldLibrary | None = None
         self._empirical_ring_table: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
 
@@ -196,7 +197,7 @@ class FARSimWaveformPredictor:
         peak_vector = (
             self.polarity_sign
             * amplitude_ratio
-            * _interpolate_vector_field(x_grid, y_grid, field_grid, float(x_m), float(y_m))
+            * self._interpolate_ground(x_grid, y_grid, field_grid, [[x_m, y_m]])[0]
         )
 
         station_xyz = np.array([float(x_m), float(y_m), float(z_m)], dtype=float)
@@ -305,7 +306,7 @@ class FARSimWaveformPredictor:
             rq_now=library.rq[:, theta_index],
             signed_superposition=self.signed_superposition,
         )
-        peak_vectors = self.polarity_sign * amplitude_ratio * _interpolate_vector_field_many(x_grid, y_grid, field_grid, xy_m)
+        peak_vectors = self.polarity_sign * amplitude_ratio * self._interpolate_ground(x_grid, y_grid, field_grid, xy_m)
         resolved_psi_ref_deg = None
         if self.ring_reference == "empirical":
             resolved_psi_ref_deg = self._empirical_ring_angle(particle=particle, theta_deg=float(theta_deg))
@@ -422,45 +423,30 @@ class FARSimWaveformPredictor:
         return _geomagnetic_ratio(theta_deg=theta_deg, phi_deg=phi_deg, b_field=library.b_field)
 
 
-def _interpolate_vector_field(
-    x_grid: np.ndarray,
-    y_grid: np.ndarray,
-    field_grid: np.ndarray,
-    x_m: float,
-    y_m: float,
-) -> np.ndarray:
-    points = np.column_stack((np.ravel(x_grid), np.ravel(y_grid)))
-    target = np.array([[float(x_m), float(y_m)]], dtype=float)
-    vector = np.empty(3, dtype=float)
-    for comp in range(3):
-        values = np.ravel(field_grid[..., comp])
-        linear = griddata(points, values, target, method="linear")[0]
-        if np.isfinite(linear):
-            vector[comp] = float(linear)
-        else:
-            vector[comp] = float(griddata(points, values, target, method="nearest")[0])
-    return vector
-
-
-def _interpolate_vector_field_many(
-    x_grid: np.ndarray,
-    y_grid: np.ndarray,
-    field_grid: np.ndarray,
-    xy_m: np.ndarray,
-) -> np.ndarray:
-    points = np.column_stack((np.ravel(x_grid), np.ravel(y_grid)))
-    target = np.asarray(xy_m, dtype=float)
-    vectors = np.empty((len(target), 3), dtype=float)
-    for comp in range(3):
-        values = np.ravel(field_grid[..., comp])
-        linear = LinearNDInterpolator(points, values, fill_value=np.nan)
-        nearest = NearestNDInterpolator(points, values)
-        component = np.asarray(linear(target), dtype=float)
-        missing = ~np.isfinite(component)
-        if np.any(missing):
-            component[missing] = nearest(target[missing])
-        vectors[:, comp] = component
-    return vectors
+    def _interpolate_ground(self, x_grid, y_grid, field_grid, xy_m):
+        """Share one triangulation across XYZ and consecutive refinement batches."""
+        points = np.column_stack((np.ravel(x_grid), np.ravel(y_grid)))
+        values = np.asarray(field_grid, dtype=float).reshape(-1, 3)
+        target = np.asarray(xy_m, dtype=float)
+        cached = self._ground_cache
+        # Compare actual inputs, including amplitudes, rather than rounded angles.
+        if (cached is None or not np.array_equal(cached[0], points)
+                or not np.array_equal(cached[1], values)):
+            self._ground_cache = cached = None
+            values = values.copy()
+            linear = LinearNDInterpolator(points, values, fill_value=np.nan)
+            cached = (points, values, linear, None)
+            self._ground_cache = cached
+        _, _, linear, nearest = cached
+        vectors = linear(target)
+        missing = ~np.isfinite(vectors)
+        rows = missing.any(axis=1)
+        if rows.any():
+            if nearest is None:
+                nearest = NearestNDInterpolator(points, values)
+                self._ground_cache = (*cached[:3], nearest)
+            vectors[rows] = np.where(missing[rows], nearest(target[rows]), vectors[rows])
+        return vectors
 
 
 def _station_geometry(

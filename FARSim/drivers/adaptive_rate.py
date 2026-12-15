@@ -30,7 +30,7 @@ from farsim_py.physics import ENERGY_EXPONENT, REFERENCE_ENERGY_EEV, energy_ampl
 from farsim_py.io_utils import read_layout_positions
 from farsim_py.physics import largest_contour_polygon
 from farsim_waveform import FARSimAPI, FARSimAPIConfig, adc_filter_metadata, apply_adc_iir_fir, build_adc_noise_library, default_l1_config
-from farsim_waveform.voltage_trigger import aera_voltage_trigger
+from farsim_waveform.voltage_trigger import station_triggers
 
 
 FARSIM_ROOT = Path(os.environ.get("FARSIM_ROOT", Path(__file__).resolve().parents[2]))
@@ -209,11 +209,11 @@ def main() -> None:
 
     start = time.time()
     print(json.dumps({**config, "remaining_jobs": len(jobs), "completed_jobs": len(completed)}, ensure_ascii=False, indent=2), flush=True)
-    noise_vadc = _build_shared_noise_library(args.noise_library_size, args.adc_digital_filter)
     if jobs:
+        noise_vadc = _build_shared_noise_library(args.noise_library_size, args.adc_digital_filter)
         ctx = mp.get_context("spawn")
         with ctx.Pool(
-            processes=args.workers,
+            processes=min(args.workers, len(jobs)),
             initializer=_init_worker,
             initargs=(
                 positions_xy,
@@ -394,10 +394,15 @@ def _init_worker(
     axis = np.linspace(-float(grid_extent_m), float(grid_extent_m), int(coarse_grid_size))
     x_grid, y_grid = np.meshgrid(axis, axis)
     xy = np.column_stack((x_grid.ravel(), y_grid.ravel()))
+    offsets = np.asarray(station_l1_offsets_uv, dtype=np.float64)
+    thresholds = np.maximum(0., offsets[:, None] + [l1_threshold_t1_uv, l1_threshold_t2_uv])
+    pairs, inverse = np.unique(thresholds, axis=0, return_inverse=True)
     _WORKER.clear()
     _WORKER.update(
         {
             "api": api,
+            "threshold_pairs": pairs.tolist(),
+            "threshold_index": inverse.ravel(),
             "predictor": api._predictor_cached(),
             "rfchain": api._rfchain_signal_cached(),
             "noise_vadc": np.asarray(noise_vadc, dtype=float),
@@ -615,43 +620,31 @@ def _evaluate_points(
         else:
             peak_ref[trace_indices] = np.max(np.abs(vadc), axis=(1, 2))
         gate_channel = _WORKER["l1_config"].trigger_channel
-        if gate_channel is None:
+        if _WORKER["filter_vpeak"] and gate_channel == _WORKER["vpeak_trigger_channel"]:
+            signal_gate_peaks = peak_ref[trace_indices]
+        elif gate_channel is None:
             signal_gate_peaks = np.max(np.abs(vadc_l1), axis=(1, 2))
         else:
             signal_gate_peaks = np.max(np.abs(vadc_l1[:, :, list(gate_channel)]), axis=(1, 2))
         l1_signal_gate_uv = max(0.0, float(_WORKER["l1_threshold_t2_uv"]) + float(np.min(station_offsets)))
         for energy_idx, scale in enumerate(scales):
-            scaled = vadc_l1 * float(scale)
             active_local = np.flatnonzero(signal_gate_peaks * float(scale) >= l1_signal_gate_uv)
             if active_local.size == 0:
                 continue
+            scaled = vadc_l1[active_local] * float(scale)
             triggered = np.zeros((station_offsets.size, len(trace_indices)), dtype=np.float64)
             for _trial in range(max(1, _WORKER["noise_trials"])):
-                for local_idx in active_local:
+                for row, local_idx in enumerate(active_local):
                     noise = _draw_noise_segment(_WORKER["noise_vadc"], scaled.shape[1], noise_rng)
-                    combined = scaled[local_idx] + noise
+                    combined = scaled[row] + noise
                     triggered[:, local_idx] += _station_l1_trigger_vector(t_ds, combined)
             l1_prob[:, energy_idx, trace_indices] = triggered / max(1, _WORKER["noise_trials"])
     return peak_ref, l1_prob, groups
 
 
 def _station_l1_trigger_vector(t_ns: np.ndarray, combined_vadc_uv: np.ndarray) -> np.ndarray:
-    offsets = np.asarray(_WORKER["station_l1_offsets_uv"], dtype=np.float64)
-    cfg = _WORKER["l1_config"]
-    base_t1 = float(_WORKER["l1_threshold_t1_uv"])
-    base_t2 = float(_WORKER["l1_threshold_t2_uv"])
-    old_t1 = float(cfg.threshold_t1_uv)
-    old_t2 = float(cfg.threshold_t2_uv if cfg.threshold_t2_uv is not None else 0.75 * cfg.threshold_t1_uv)
-    out = np.zeros(offsets.size, dtype=np.float64)
-    try:
-        for station_idx, delta in enumerate(offsets):
-            cfg.threshold_t1_uv = max(0.0, base_t1 + float(delta))
-            cfg.threshold_t2_uv = max(0.0, base_t2 + float(delta))
-            out[station_idx] = float(aera_voltage_trigger(t_ns, combined_vadc_uv, cfg).triggered)
-    finally:
-        cfg.threshold_t1_uv = old_t1
-        cfg.threshold_t2_uv = old_t2
-    return out
+    hits = station_triggers(t_ns, combined_vadc_uv, _WORKER["l1_config"], _WORKER["threshold_pairs"])
+    return hits[_WORKER["threshold_index"]]
 
 
 def _safe_adaptive_samples(
