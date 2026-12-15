@@ -1,4 +1,6 @@
-﻿FARSim 阵列特性评估
+﻿本地三参考库版。请先阅读 reference_modes.md。旧配置保持原范围，新配置支持 Iron、Proton、Mixed 三种模式。
+本地波形修正版 2026-12-15。使用前请阅读 waveform_changes.md。
+FARSim 阵列特性评估
 
 输入 data、响应 responses/default、模型 farsim_waveform_py/models 均位于本目录。
 配置中的路径相对于本目录解析，整体移动后无需修改。

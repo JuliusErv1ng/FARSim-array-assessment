@@ -21,7 +21,7 @@ DEFAULT_NATIVE_RFCHAIN_FORWARD = Path(
 DEFAULT_NATIVE_RFCHAIN_PARAMS = Path(
     os.environ.get(
         "FARSIM_NATIVE_RFCHAIN_PARAMS",
-        DEFAULT_BUNDLE_ROOT / "native_rfchain" / "params",
+        DEFAULT_BUNDLE_ROOT / "responses" / "default",
     )
 )
 DEFAULT_RFCHAIN_BACKEND = "native"

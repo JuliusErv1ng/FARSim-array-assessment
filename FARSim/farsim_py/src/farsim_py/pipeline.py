@@ -8,7 +8,7 @@ from scipy.interpolate import interp1d
 from .config import PipelineConfig
 from .efficiency import trigger_efficiency
 from .io_utils import build_output_path, load_mat_file, read_flux_curve, read_layout_positions, save_mat_file
-from .physics import energy_amplitude_scale, FieldLibrary, build_field_library, largest_contour_polygon, rotate_xmax, shower_to_ground
+from .physics import energy_amplitude_scale, FieldLibrary, field_library_from_cache, largest_contour_polygon, rotate_xmax, shower_to_ground
 
 
 def run_pipeline(config: PipelineConfig, seed: int = 12345) -> dict[str, object]:
@@ -16,9 +16,7 @@ def run_pipeline(config: PipelineConfig, seed: int = 12345) -> dict[str, object]
     positions_xy = read_layout_positions(config.layout_path)
 
     cache = load_mat_file(config.position_efield_cache)
-    xmax_data = np.asarray(cache["xmax_total"], dtype=float)
-    position_efield_total = np.asarray(cache["position_efield_total"], dtype=float)
-    field_library = build_field_library(position_efield_total, xmax_data)
+    field_library = field_library_from_cache(cache, config.reference_mode)
 
     theta_values = np.arange(config.grid.theta_start, config.grid.theta_stop + 1, 1, dtype=int)
     phi_values = np.arange(config.grid.phi_start, config.grid.phi_stop + 1, 1, dtype=int)

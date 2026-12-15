@@ -35,8 +35,10 @@ def main():
     options = dict(cfg['driver_args'])
     if {'output-dir', 'resume'} & set(options):
         raise ValueError('Use top-level output_dir and launcher --resume')
-    if not (0 <= options['theta-start'] <= options['theta-stop'] <= 88):
-        raise ValueError('theta must be 0..88; each integer labels a one-degree integration bin')
+    if options.get('reference-mode', 'Mixed') not in ('Iron','Proton','Mixed'):
+        raise ValueError('driver_args.reference-mode must be Iron, Proton or Mixed')
+    if not (45 <= options['theta-start'] <= options['theta-stop'] <= 89):
+        raise ValueError('theta must be 45..89; each integer labels a one-degree integration bin')
     if not (0 <= options['phi-start'] <= options['phi-stop'] < 360):
         raise ValueError('phi must avoid duplicated 360-degree endpoint')
     step = options['phi-step']

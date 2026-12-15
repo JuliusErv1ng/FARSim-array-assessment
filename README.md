@@ -1,13 +1,25 @@
 # FARSim 阵列特性评估
 
-本仓库提供 FARSim 阵列效率与事例率计算的 Python 源码、配置和中文使用手册。v1.0.1 的峰值场和两套波形库均来自 Layout2024June920 原生 0.5 ns 模拟电场，振幅按 (E / 0.316 EeV)^1.035 缩放。默认参考库采用质子和铁核等权的峰值电场及 Xmax 几何。
+[下载 v1.1.0 完整运行包](https://github.com/JuliusErv1ng/FARSim-array-assessment/releases/download/v1.1.0/FARSim-array-assessment-v1.1.0.zip) · [发布记录与 SHA-256 校验](https://github.com/JuliusErv1ng/FARSim-array-assessment/releases/tag/v1.1.0) · [中文使用手册](FARSim/使用手册.txt)
 
-完整运行包包含模型、阵列布局、通量和系统响应，请从 [Releases](https://github.com/JuliusErv1ng/FARSim-array-assessment/releases) 下载。解压后进入 `02_阵列特性评估/FARSim`，用 Python 3.11 或 3.12 执行：
+仓库保存 Python 源码、配置和文档。运行所需的模型、通量和系统响应在完整运行包中。解压后进入 `FARSim` 目录，用 Python 3.11 或 3.12 执行
 
-```text
+```sh
 python -m pip install -r requirements.txt
 python verify_bundle.py
 python run_rate.py configs/smoke.json
 ```
 
-参数设置、正式运行与代码对应关系见[中文使用手册](FARSim/使用手册.txt)。
+## 参考库
+
+v1.1.0 提供 Iron、Proton、Mixed 三种模式，覆盖 45°–89° 共 45 个整数天顶角。参考库使用 Layout2024June920 原生 0.5 ns 模拟电场，振幅按 (E / 0.316 EeV)^1.035 缩放。高层接口默认 Mixed。已知初级粒子时可按粒子选库。
+
+Mixed 对参考场和 Xmax 等权平均。估算混合成分的触发效率和事例率时，建议分别运行 Iron 和 Proton，再用 `combine_rates.py` 加权。详见[参考库配置与示例](FARSim/reference_modes.md)。
+
+## 波形与适用范围
+
+- [带限峰值与波形归一化](FARSim/waveform_changes.md)
+- [2 ns 时间分箱](FARSim/timebin.md)
+- [可选的 2 ns 波形修正及校准范围](FARSim/shape_model.md)
+
+本轮原生 0.5 ns ZHAireS 配对测试固定天顶角 72°，包含 0.16 和 0.50 EeV、方位角 90° 和 270°、两种粒子，共 8 个簇射、64 个站位。保持粒子波形特征相同，从 Mixed 切换至已知粒子对应库后，50–200 MHz 电场峰值的站位绝对相对误差中位数从 8.29% 降至 3.35%，无噪声 ADC 输入电压从 7.36% 降至 2.70%。改善主要来自铁核。质子电压误差基本持平，L1 判错站位总数仍为 4。全部天顶角通过程序检查，以上精度仅适用于该测试样本。

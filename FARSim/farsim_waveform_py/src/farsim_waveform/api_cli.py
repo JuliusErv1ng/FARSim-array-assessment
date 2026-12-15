@@ -6,11 +6,12 @@ from pathlib import Path
 
 import numpy as np
 
-from .api import ArrayTriggerConfig, FARSimAPI, PrimaryParticle
+from .api import ArrayTriggerConfig, FARSimAPI, FARSimAPIConfig, PrimaryParticle
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Unified FARSim API command line.")
+    parser.add_argument("--reference-mode", choices=["Mixed", "Iron", "Proton"], default="Mixed")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     field_rate = subparsers.add_parser("field-rate", help="Run field-threshold event-rate scan.")
@@ -53,7 +54,7 @@ def main() -> None:
     subparsers.add_parser("notes", help="Print acceleration recommendations.")
     args = parser.parse_args()
 
-    api = FARSimAPI()
+    api = FARSimAPI(FARSimAPIConfig(reference_mode=args.reference_mode))
     if args.command == "field-rate":
         result = api.field_threshold_event_rate(
             layout=args.layout,
@@ -114,7 +115,7 @@ def _add_primary_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--energy-eev", type=float, default=0.316)
     parser.add_argument("--theta-deg", type=float, default=75.0)
     parser.add_argument("--phi-deg", type=float, default=45.0)
-    parser.add_argument("--particle", default="Iron")
+    parser.add_argument("--particle", default=None)
 
 
 def _primary_from_args(args: argparse.Namespace) -> PrimaryParticle:

@@ -264,8 +264,27 @@ def build_field_library(position_efield_total: np.ndarray, xmax_total: np.ndarra
 MIXED_TEMPLATE_NAME = "farsim_equal_prior_four_arm_50_200MHz.mat"
 
 
-def field_library_from_cache(cache: dict) -> FieldLibrary:
+REFERENCE_FILES = {
+    "Mixed": MIXED_TEMPLATE_NAME,
+    "Iron": "farsim_iron_four_arm_50_200MHz.mat",
+    "Proton": "farsim_proton_four_arm_50_200MHz.mat",
+}
+REFERENCE_WEIGHTS = {"Mixed": [0.5, 0.5], "Iron": [1., 0.], "Proton": [0., 1.]}
+
+
+def reference_file(mode: str) -> str:
+    if mode not in REFERENCE_FILES:
+        raise ValueError("reference_mode must be Iron, Proton or Mixed")
+    return REFERENCE_FILES[mode]
+
+
+def field_library_from_cache(cache: dict, reference_mode: str | None = None) -> FieldLibrary:
     """Load a radial p/Fe template, or a legacy station cache explicitly supplied by the caller."""
+    if reference_mode is not None:
+        reference_file(reference_mode)
+        if not np.array_equal(np.asarray(cache.get("composition_weights")).ravel(),
+                              REFERENCE_WEIGHTS[reference_mode]):
+            raise ValueError(f"Reference weights disagree with {reference_mode}")
     if "composition_weights" not in cache and "position_efield_total" in cache:
         return build_field_library(cache["position_efield_total"], cache["xmax_total"])
 
@@ -276,14 +295,14 @@ def field_library_from_cache(cache: dict) -> FieldLibrary:
         for key in ("radius_total", "egeo_total", "ece_total", "xmax_total")
     )
     if (not np.array_equal(theta, np.arange(45, 90))
-        or not np.array_equal(weights, [0.5, 0.5])
+        or not any(np.array_equal(weights, v) for v in REFERENCE_WEIGHTS.values())
         or radius.ndim != 2 or radius.shape[0] != theta.size
         or radius.shape != egeo.shape or radius.shape != ece.shape
         or xmax.shape != (theta.size, 3)
         or not all(np.isfinite(a).all() for a in (radius, egeo, ece, xmax))
         or np.any(np.diff(radius, axis=1) <= 0)
         or np.any(np.linalg.norm(xmax, axis=1) <= 0)):
-        raise ValueError("Invalid equal-weight proton/iron reference template")
+        raise ValueError("Invalid four-arm reference template")
     distance = np.linalg.norm(xmax, axis=1)
     psi = np.rad2deg(np.arctan2(radius, distance[:, None]))
     return FieldLibrary(radius.T, psi.T, egeo.T, ece.T, xmax, local_magnetic_field())

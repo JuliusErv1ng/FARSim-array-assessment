@@ -74,6 +74,7 @@ def field_threshold_aperture(
     seed: int = 12345,
     data_root: str | Path = DEFAULT_DATA_ROOT,
     position_efield_cache: str | Path | None = None,
+    reference_mode: str = "Mixed",
     timing_jitter_ns: float = 5.0,
     progress: ProgressCallback | None = None,
 ) -> tuple[ApertureModeResult, FieldFootprint, np.ndarray]:
@@ -89,6 +90,7 @@ def field_threshold_aperture(
         phi_deg=phi_deg,
         data_root=data_root,
         position_efield_cache=position_efield_cache,
+        reference_mode=reference_mode,
     )
     polygon = largest_contour_polygon(footprint.x_m, footprint.y_m, footprint.field_peak_uv_m, threshold_uv_m)
     rng = np.random.default_rng(seed)

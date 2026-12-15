@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+from copy import copy
+from farsim_py.physics import reference_file
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,7 +32,7 @@ from .voltage_trigger import AERAVoltageTriggerConfig
 
 
 FARSIM_ROOT = Path(os.environ.get("FARSIM_ROOT", Path(__file__).resolve().parents[3]))
-DEFAULT_DATA_ROOT = Path(os.environ.get("FARSIM_DATA_ROOT", FARSIM_ROOT / "data" / "StshpOutbox_XDS"))
+DEFAULT_DATA_ROOT = Path(os.environ.get("FARSIM_DATA_ROOT", FARSIM_ROOT / "data"))
 DEFAULT_LAYOUT_ROOT = DEFAULT_DATA_ROOT / "layout" / "gp80"
 DEFAULT_OUTPUT_ROOT = FARSIM_ROOT / "farsim_waveform_py" / "outputs" / "unified_api"
 DEFAULT_NATIVE_RFCHAIN_FORWARD = Path(
@@ -42,7 +44,7 @@ DEFAULT_NATIVE_RFCHAIN_FORWARD = Path(
 DEFAULT_NATIVE_RFCHAIN_PARAMS = Path(
     os.environ.get(
         "FARSIM_NATIVE_RFCHAIN_PARAMS",
-        FARSIM_ROOT / "native_rfchain" / "params",
+        FARSIM_ROOT / "responses" / "default",
     )
 )
 
@@ -62,7 +64,7 @@ class PrimaryParticle:
     energy_eev: float
     theta_deg: float
     phi_deg: float
-    particle: str = "Iron"
+    particle: str | None = None
 
 
 @dataclass(slots=True)
@@ -85,6 +87,7 @@ class FARSimAPIConfig:
     rfchain_params_dir: Path = DEFAULT_NATIVE_RFCHAIN_PARAMS
     noise_seed: int = 20260520
     noise_library_size: int = 16
+    reference_mode: str = "Mixed"
 
 
 @dataclass(slots=True)
@@ -111,6 +114,7 @@ class FARSimAPI:
 
     def __init__(self, config: FARSimAPIConfig | None = None) -> None:
         self.config = config or FARSimAPIConfig()
+        reference_file(self.config.reference_mode)
         self.config.output_root.mkdir(parents=True, exist_ok=True)
         self._predictor: FARSimWaveformPredictor | None = None
         self._rfchain_signal: RFChainLengthNAdapter | None = None
@@ -133,6 +137,7 @@ class FARSimAPI:
             theta_deg=primary.theta_deg,
             phi_deg=primary.phi_deg,
             data_root=self.config.data_root,
+            reference_mode=self.config.reference_mode,
         )
 
     def waveform_at(
@@ -144,6 +149,8 @@ class FARSimAPI:
         z_m: float = 0.0,
         station_id: str | int | None = None,
         t_peak_ns: float = 0.0,
+        first_bin_center_ns: float | None = None,
+        arrival_ns: float | None = None,
     ) -> StationPrediction:
         return self._predictor_cached().predict_one(
             energy_eev=primary.energy_eev,
@@ -155,6 +162,7 @@ class FARSimAPI:
             z_m=z_m,
             station_id=station_id,
             t_peak_ns=t_peak_ns,
+            first_bin_center_ns=first_bin_center_ns, arrival_ns=arrival_ns,
         )
 
     def voltage_at(
@@ -166,8 +174,11 @@ class FARSimAPI:
         z_m: float = 0.0,
         station_id: str | int | None = None,
         noise: bool = False,
+        first_bin_center_ns: float | None = None,
+        arrival_ns: float | None = None,
     ) -> RFChainVoltageResult:
-        prediction = self.waveform_at(primary, x_m=x_m, y_m=y_m, z_m=z_m, station_id=station_id)
+        prediction = self.waveform_at(primary, x_m=x_m, y_m=y_m, z_m=z_m, station_id=station_id,
+                                      first_bin_center_ns=first_bin_center_ns, arrival_ns=arrival_ns)
         rfchain = self._rfchain_noise_cached() if noise else self._rfchain_signal_cached()
         return rfchain.forward_trace(
             t_ns=prediction.t_ns,
@@ -187,7 +198,7 @@ class FARSimAPI:
         output_dir: str | Path | None = None,
         seed: int = 12345,
     ) -> dict[str, object]:
-        resolved_output_dir = Path(output_dir) if output_dir is not None else self.config.output_root / "field_event_rate"
+        resolved_output_dir = Path(output_dir) if output_dir is not None else self.config.output_root / "field_event_rate" / self.config.reference_mode
         if trigger_library is None:
             pipeline_config = PipelineConfig(
                 data_root=self.config.data_root,
@@ -201,7 +212,7 @@ class FARSimAPI:
                     timing_jitter_ns=5.0,
                     output_dir=resolved_output_dir,
                 ),
-                position_efield_cache=self.config.data_root / "position&efield.mat",
+                reference_mode=self.config.reference_mode,
             )
             result = run_pipeline(pipeline_config, seed=int(seed))
             summary = {
@@ -215,10 +226,13 @@ class FARSimAPI:
                 "seed": int(seed),
                 "trigger_library": None,
                 "position_efield_cache": str(pipeline_config.position_efield_cache),
+                "reference_mode": self.config.reference_mode,
                 "calculation": "current_position_efield_contours",
             }
             return {"mat_path": str(result["output_path"]), "summary": summary, **result}
 
+        if self.config.reference_mode != "Mixed":
+            raise ValueError("An external trigger library bypasses the selected reference mode")
         config = FastRateConfig(
             data_root=self.config.data_root,
             layout=self.layout_path(layout),
@@ -256,7 +270,15 @@ class FARSimAPI:
     ) -> ApertureComparison:
         trigger = trigger or ArrayTriggerConfig()
         layout_path = self.layout_path(layout)
-        out_dir = self.config.output_root / "aperture_modes" / _primary_label(primary) / layout_path.stem
+        mode = self.config.reference_mode
+        if primary.particle is None:
+            from dataclasses import replace
+            primary = replace(primary, particle="Proton" if mode == "Proton" else "Iron")
+        def aperture_predictor():
+            pred = copy(self._predictor_cached())
+            pred.default_particle = primary.particle
+            return pred
+        out_dir = self.config.output_root / "aperture_modes" / mode / _primary_label(primary) / layout_path.stem
         out_dir.mkdir(parents=True, exist_ok=True)
 
         comparison = ApertureComparison()
@@ -271,6 +293,7 @@ class FARSimAPI:
                 num_core_samples=trigger.num_core_samples,
                 seed=trigger.seed,
                 data_root=self.config.data_root,
+                reference_mode=mode,
             )
         if "voltage_threshold" in modes:
             comparison.voltage_threshold, comparison.voltage_map, _polygon = voltage_threshold_aperture(
@@ -288,7 +311,7 @@ class FARSimAPI:
                 adaptive_band_fraction=adaptive_band_fraction,
                 adaptive_max_refine_points=adaptive_max_refine_points,
                 seed=trigger.seed,
-                predictor=self._predictor_cached(),
+                predictor=aperture_predictor(),
                 rfchain=self._rfchain_signal_cached(),
                 output_npz=out_dir / "voltage_threshold_map.npz",
             )
@@ -310,7 +333,7 @@ class FARSimAPI:
                 adaptive_boundary_band=adaptive_l1_boundary_band,
                 adaptive_max_refine_points=adaptive_l1_max_refine_points,
                 seed=trigger.seed,
-                predictor=self._predictor_cached(),
+                predictor=aperture_predictor(),
                 signal_rfchain=self._rfchain_signal_cached(),
                 noise_rfchain=self._rfchain_noise_cached(),
                 noise_library=self._adc_noise_library_cached(noise_library_size),
@@ -332,10 +355,11 @@ class FARSimAPI:
         ]
 
     def _predictor_cached(self) -> FARSimWaveformPredictor:
-        if self._predictor is None:
+        if self._predictor is None or self._predictor.reference_mode != self.config.reference_mode:
             self._predictor = FARSimWaveformPredictor(
                 data_root=self.config.data_root,
                 template=self.config.waveform_template,
+                reference_mode=self.config.reference_mode,
                 t_axis_ns=self.config.t_axis_ns,
             )
         return self._predictor

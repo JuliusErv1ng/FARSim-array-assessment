@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 
 from .io_utils import load_mat_file
-from .physics import energy_amplitude_scale, FieldLibrary, MIXED_TEMPLATE_NAME, field_library_from_cache, rotate_xmax, shower_to_ground_vector
+from .physics import energy_amplitude_scale, FieldLibrary, reference_file, field_library_from_cache, rotate_xmax, shower_to_ground_vector
 
 
-DEFAULT_DATA_ROOT = Path("/Volumes/T7/FARSim/from mapx/StshpOutbox_XDS")
+DEFAULT_DATA_ROOT = Path(__file__).resolve().parents[3] / "data"
 
 
 @dataclass(slots=True)
@@ -33,6 +33,7 @@ def compute_field_footprint(
     data_root: str | Path = DEFAULT_DATA_ROOT,
     position_efield_cache: str | Path | None = None,
     signed_superposition: bool = True,
+    reference_mode: str = "Mixed",
 ) -> FieldFootprint:
     """Compute a vector electric-field footprint from the FARSim cache.
 
@@ -41,9 +42,11 @@ def compute_field_footprint(
     """
 
     data_root = Path(data_root)
-    cache_path = Path(position_efield_cache) if position_efield_cache is not None else data_root / MIXED_TEMPLATE_NAME
+    if position_efield_cache is not None and reference_mode != "Mixed":
+        raise ValueError("Choose a reference_mode or a custom cache, not both")
+    cache_path = Path(position_efield_cache) if position_efield_cache is not None else data_root / reference_file(reference_mode)
     cache = load_mat_file(cache_path)
-    library = field_library_from_cache(cache)
+    library = field_library_from_cache(cache, reference_mode if position_efield_cache is None else None)
 
     theta_index = int(round(theta_deg)) - 45
     if theta_index < 0 or theta_index >= library.eg_total.shape[1]:
@@ -77,6 +80,7 @@ def compute_field_footprint(
             "theta_deg": float(theta_deg),
             "phi_deg": float(phi_deg),
             "position_efield_cache": str(cache_path),
+            "reference_mode": reference_mode if position_efield_cache is None else "Custom",
             "geomagnetic_ratio": float(geomagnetic_ratio),
         },
     )

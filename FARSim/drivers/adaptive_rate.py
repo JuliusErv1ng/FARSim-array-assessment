@@ -29,7 +29,7 @@ from farsim_py.fast_event_rate import (
 from farsim_py.physics import ENERGY_EXPONENT, REFERENCE_ENERGY_EEV, energy_amplitude_scale
 from farsim_py.io_utils import read_layout_positions
 from farsim_py.physics import largest_contour_polygon
-from farsim_waveform import FARSimAPI, adc_filter_metadata, apply_adc_iir_fir, build_adc_noise_library, default_l1_config
+from farsim_waveform import FARSimAPI, FARSimAPIConfig, adc_filter_metadata, apply_adc_iir_fir, build_adc_noise_library, default_l1_config
 from farsim_waveform.voltage_trigger import aera_voltage_trigger
 
 
@@ -44,6 +44,7 @@ _WORKER: dict[str, Any] = {}
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run GP65 full-bin adaptive voltage-threshold and noisy-L1 scans.")
+    parser.add_argument("--reference-mode", choices=["Mixed","Iron","Proton"], default="Mixed")
     parser.add_argument("--coarse-grid-size", type=int, default=9)
     parser.add_argument("--grid-extent-m", type=float, default=8000.0)
     parser.add_argument("--refine-factor", type=int, default=3)
@@ -119,6 +120,8 @@ def _load_or_create_station_offsets(args: argparse.Namespace, station_count: int
 
 def main() -> None:
     args = parse_args()
+    if not 45 <= args.theta_start <= args.theta_stop <= 89:
+        raise ValueError("Library angles are 45..89 degrees")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     partial_dir = args.output_dir / "partials"
     partial_dir.mkdir(parents=True, exist_ok=True)
@@ -156,6 +159,7 @@ def main() -> None:
             "adaptive refinement around all scaled threshold levels. L1 maps add reusable RFChain ADC-noise "
             "traces to scaled signal traces before applying the AERA-like trigger."
         ),
+        "reference_mode": args.reference_mode,
         "reference_eev": REFERENCE_EEV,
         "energy_scaling_exponent": ENERGY_EXPONENT,
         "energy_log10_eV": energy_log.tolist(),
@@ -238,7 +242,7 @@ def main() -> None:
                 station_l1_offsets_uv,
                 l1_channels,
                 args.filter_vpeak,
-                vpeak_channels,
+                vpeak_channels, args.reference_mode,
             ),
         ) as pool:
             for index, result in enumerate(pool.imap_unordered(_run_direction, jobs, chunksize=1), start=1):
@@ -380,8 +384,9 @@ def _init_worker(
     l1_trigger_channel: tuple[int, ...] | None,
     filter_vpeak: bool,
     vpeak_trigger_channel: tuple[int, ...] | None,
+    reference_mode: str,
 ) -> None:
-    api = FARSimAPI()
+    api = FARSimAPI(FARSimAPIConfig(reference_mode=reference_mode))
     l1_config = default_l1_config()
     l1_config.threshold_t1_uv = float(l1_threshold_t1_uv)
     l1_config.threshold_t2_uv = float(l1_threshold_t2_uv)

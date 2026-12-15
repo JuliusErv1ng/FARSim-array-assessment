@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+from copy import copy
+from .timebin import geometric_arrival
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +15,7 @@ from farsim_py.io_utils import load_mat_file
 from farsim_py.physics import (
     FieldLibrary,
     energy_amplitude_scale,
-    MIXED_TEMPLATE_NAME,
+    REFERENCE_FILES, reference_file,
     field_library_from_cache,
     rotate_xmax,
     shower_to_ground_vector,
@@ -24,11 +26,11 @@ from .synthesizer import WaveformInput, WaveformResult, WaveformSynthesizer
 
 
 DEFAULT_BUNDLE_ROOT = Path(os.environ.get("FARSIM_ROOT", Path(__file__).resolve().parents[3]))
-DEFAULT_DATA_ROOT = Path(os.environ.get("FARSIM_DATA_ROOT", DEFAULT_BUNDLE_ROOT / "data" / "StshpOutbox_XDS"))
+DEFAULT_DATA_ROOT = Path(os.environ.get("FARSIM_DATA_ROOT", DEFAULT_BUNDLE_ROOT / "data"))
 DEFAULT_RING_METRICS = Path(
     os.environ.get(
         "FARSIM_RING_METRICS",
-        DEFAULT_BUNDLE_ROOT / "waveform_width_analysis" / "outputs" / "pulse_width_metrics_raw.csv",
+        DEFAULT_DATA_ROOT / "pulse_width_metrics_raw.csv",
     )
 )
 
@@ -68,6 +70,8 @@ class FARSimWaveformPredictor:
         *,
         data_root: str | Path = DEFAULT_DATA_ROOT,
         position_efield_cache: str | Path | None = None,
+        peak_reference: str | None = None,
+        reference_mode: str = "Mixed",
         xmax2energy_path: str | Path | None = None,
         t_start_ns: float = -100.0,
         t_stop_ns: float = 250.0,
@@ -86,12 +90,20 @@ class FARSimWaveformPredictor:
     ) -> None:
         if ring_reference not in {"empirical", "theory"}:
             raise ValueError("ring_reference must be 'empirical' or 'theory'.")
+        filename = reference_file(reference_mode)
+        if position_efield_cache is not None and reference_mode != "Mixed":
+            raise ValueError("Choose a reference_mode or a custom cache, not both")
+        self.reference_mode = reference_mode if position_efield_cache is None else "Custom"
+        self.default_particle = "Proton" if reference_mode == "Proton" else "Iron"
         self.data_root = Path(data_root)
         self.position_efield_cache = (
             Path(position_efield_cache)
             if position_efield_cache is not None
-            else self.data_root / MIXED_TEMPLATE_NAME
+            else self.data_root / filename
         )
+        if peak_reference not in (None, "full", "50_200"):
+            raise ValueError("Expected full or 50_200")
+        self.peak_reference = peak_reference
         self.xmax2energy_path = Path(xmax2energy_path) if xmax2energy_path is not None else self.data_root / "xmax2energy.mat"
         self.signed_superposition = bool(signed_superposition)
         self.polarity_sign = float(polarity_sign)
@@ -128,9 +140,11 @@ class FARSimWaveformPredictor:
         y_m: float,
         z_m: float = 0.0,
         station_id: str | int | None = None,
-        particle: str = "Iron",
+        particle: str | None = None,
         psi_ref_deg: float | None = None,
         t_peak_ns: float = 0.0,
+        first_bin_center_ns: float | None = None,
+        arrival_ns: float | None = None,
         t_axis_ns: np.ndarray | None = None,
     ) -> StationPrediction:
         """Predict ``Ex, Ey, Ez`` trace at one ground position.
@@ -151,13 +165,14 @@ class FARSimWaveformPredictor:
             with a measured/simulated trace or RFchain sampling.
         """
 
+        particle = self.default_particle if particle is None else particle
         library = self._ensure_library()
         theta_index = int(round(theta_deg)) - 45
         if theta_index < 0 or theta_index >= library.eg_total.shape[1]:
             raise ValueError("theta_deg must be within the FARSim library range 45-89 deg.")
 
         energy_eev = float(energy_eev)
-        if energy_eev <= 0.0:
+        if not np.isfinite(energy_eev) or energy_eev <= 0.0:
             raise ValueError("energy_eev must be positive.")
         log_energy_ev = float(np.log10(energy_eev * 1.0e18))
         amplitude_ratio = energy_amplitude_scale(energy_eev)
@@ -201,6 +216,7 @@ class FARSimWaveformPredictor:
         resolved_station_id = station_id if station_id is not None else f"x{x_m:.1f}_y{y_m:.1f}"
         item = WaveformInput(
             station_id=resolved_station_id,
+            energy_eev=energy_eev, peak_reference=self.peak_reference,
             peak_ex_uv_m=float(peak_vector[0]),
             peak_ey_uv_m=float(peak_vector[1]),
             peak_ez_uv_m=float(peak_vector[2]),
@@ -213,21 +229,19 @@ class FARSimWaveformPredictor:
             phi_deg=float(phi_deg),
             shower_phi_deg=float(geometry["shower_phi_deg"]),
             angle_to_b_deg=float(geometry["angle_to_b_deg"]),
+            first_bin_center_ns=first_bin_center_ns, geometric_time=arrival_ns is None,
+            arrival_ns=(geometric_arrival(theta_deg, phi_deg, xmax_xyz, station_xyz)
+                        if arrival_ns is None and _coarse_axis((self.synthesizer.t_ns if t_axis_ns is None else np.asarray(t_axis_ns)))
+                        else arrival_ns),
             t_peak_ns=float(t_peak_ns),
         )
-        synthesizer = (
-            self.synthesizer
-            if t_axis_ns is None
-            else WaveformSynthesizer(
-                t_axis_ns=t_axis_ns,
-                template=self.template,
-                pca_model_path=self.pca_model_path,
-                frequency_model_path=self.frequency_model_path,
-                complex_model_path=self.complex_model_path,
-                kernel_model_path=self.kernel_model_path,
-                mlp_model_path=self.mlp_model_path,
-            )
-        )
+        synthesizer = self.synthesizer
+        if t_axis_ns is not None:
+            axis = np.asarray(t_axis_ns, dtype=float)
+            if axis.ndim != 1 or len(axis) < 2 or not np.all(np.diff(axis) > 0):
+                raise ValueError("Expected increasing time samples")
+            synthesizer = copy(self.synthesizer)
+            synthesizer.t_ns = axis.copy()
         result = synthesizer.synthesize_one(item)
         result.metadata.update(
             {
@@ -241,7 +255,7 @@ class FARSimWaveformPredictor:
                 "ring_reference": self.ring_reference,
                 "geomagnetic_ratio": float(geomagnetic_ratio),
                 "polarity_sign": float(self.polarity_sign),
-                "position_efield_cache": str(self.position_efield_cache),
+                "position_efield_cache": str(self.position_efield_cache), "reference_mode": self.reference_mode,
             }
         )
         return StationPrediction(result=result, waveform_input=item, geometry=geometry)
@@ -259,11 +273,14 @@ class FARSimWaveformPredictor:
         phi_deg: float,
         xy_m: np.ndarray,
         z_m: float = 0.0,
-        particle: str = "Iron",
+        particle: str | None = None,
         t_peak_ns: float = 0.0,
+        first_bin_center_ns: float | np.ndarray | None = None,
+        arrival_ns: float | np.ndarray | None = None,
     ) -> list[StationPrediction]:
         """Predict many stations for one fixed shower using shared interpolators."""
 
+        particle = self.default_particle if particle is None else particle
         library = self._ensure_library()
         theta_index = int(round(theta_deg)) - 45
         if theta_index < 0 or theta_index >= library.eg_total.shape[1]:
@@ -273,7 +290,7 @@ class FARSimWaveformPredictor:
         if xy_m.ndim != 2 or xy_m.shape[1] != 2:
             raise ValueError("xy_m must have shape (n_points, 2).")
         energy_eev = float(energy_eev)
-        if energy_eev <= 0.0:
+        if not np.isfinite(energy_eev) or energy_eev <= 0.0:
             raise ValueError("energy_eev must be positive.")
         amplitude_ratio = energy_amplitude_scale(energy_eev)
         log_energy_ev = float(np.log10(energy_eev * 1.0e18))
@@ -293,6 +310,8 @@ class FARSimWaveformPredictor:
         if self.ring_reference == "empirical":
             resolved_psi_ref_deg = self._empirical_ring_angle(particle=particle, theta_deg=float(theta_deg))
 
+        starts = np.broadcast_to(first_bin_center_ns, (len(xy_m),))
+        arrivals = np.broadcast_to(arrival_ns, (len(xy_m),))
         predictions: list[StationPrediction] = []
         for index, ((x_m, y_m), peak_vector) in enumerate(zip(xy_m, peak_vectors, strict=True)):
             station_xyz = np.array([float(x_m), float(y_m), float(z_m)], dtype=float)
@@ -307,6 +326,7 @@ class FARSimWaveformPredictor:
             )
             item = WaveformInput(
                 station_id=f"p{index}",
+                energy_eev=energy_eev, peak_reference=self.peak_reference,
                 peak_ex_uv_m=float(peak_vector[0]),
                 peak_ey_uv_m=float(peak_vector[1]),
                 peak_ez_uv_m=float(peak_vector[2]),
@@ -319,6 +339,10 @@ class FARSimWaveformPredictor:
                 phi_deg=float(phi_deg),
                 shower_phi_deg=float(geometry["shower_phi_deg"]),
                 angle_to_b_deg=float(geometry["angle_to_b_deg"]),
+                first_bin_center_ns=starts[index], geometric_time=arrivals[index] is None,
+                arrival_ns=(geometric_arrival(theta_deg, phi_deg, xmax_xyz, station_xyz)
+                            if arrivals[index] is None and _coarse_axis(self.synthesizer.t_ns)
+                            else arrivals[index]),
                 t_peak_ns=float(t_peak_ns),
             )
             result = self.synthesizer.synthesize_one(item)
@@ -334,7 +358,7 @@ class FARSimWaveformPredictor:
                     "ring_reference": self.ring_reference,
                     "geomagnetic_ratio": float(geomagnetic_ratio),
                     "polarity_sign": float(self.polarity_sign),
-                    "position_efield_cache": str(self.position_efield_cache),
+                    "position_efield_cache": str(self.position_efield_cache), "reference_mode": self.reference_mode,
                 }
             )
             predictions.append(StationPrediction(result=result, waveform_input=item, geometry=geometry))
@@ -343,7 +367,14 @@ class FARSimWaveformPredictor:
     def _ensure_library(self) -> FieldLibrary:
         if self._field_library is None:
             cache = load_mat_file(self.position_efield_cache)
-            self._field_library = field_library_from_cache(cache)
+            if self.peak_reference is None:
+                if self.position_efield_cache.name in REFERENCE_FILES.values():
+                    self.peak_reference = "50_200"
+                elif "position_efield_total" in cache and "composition_weights" not in cache:
+                    self.peak_reference = "full"
+                else:
+                    raise ValueError("Custom radial cache: specify peak_reference explicitly")
+            self._field_library = field_library_from_cache(cache, None if self.reference_mode == "Custom" else self.reference_mode)
         return self._field_library
 
     def _empirical_ring_angle(self, *, particle: str, theta_deg: float) -> float | None:
@@ -514,4 +545,8 @@ def _unit(vec: np.ndarray) -> np.ndarray:
 def synthesize_trace_at_position(**kwargs) -> StationPrediction:
     """Convenience wrapper for one-off predictions with default FARSim paths."""
 
-    return FARSimWaveformPredictor().predict_one(**kwargs)
+    return FARSimWaveformPredictor(reference_mode=kwargs.pop("reference_mode", "Mixed")).predict_one(**kwargs)
+
+
+def _coarse_axis(t):
+    return len(t) >= 3 and abs(t[1] - t[0] - 2.) < 1e-7

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from .peak_reference import peak_ratio
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -85,6 +86,22 @@ class KernelTemplateModel:
     train_shapes: np.ndarray
     default_neighbors: int
     bandwidth_scale: float
+    _band_features: np.ndarray | None = field(default=None, init=False, repr=False)
+
+    def _features_for_band(self):
+        # Convert each training peak using its OWN normalized scalar trace.
+        # Keep fitted metric weights and NPZ data unchanged. Compute once per model.
+        if self._band_features is None:
+            features = self.train_features_std.copy()
+            j = self.feature_names.index("log10_peak")
+            for start in range(0, len(features), 256):
+                block = slice(start, start + 256)
+                ratios = peak_ratio(self.train_shapes[block], self.t_axis_ns)
+                if not np.isfinite(ratios).all() or np.any(ratios <= 0):
+                    raise ValueError("Invalid reference-band template")
+                features[block, j] += np.log10(ratios) / self.feature_sd[j]
+            self._band_features = features
+        return self._band_features
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "KernelTemplateModel":
@@ -109,8 +126,15 @@ class KernelTemplateModel:
 
     def predict_shape(self, item: WaveformInput, t_axis_ns: np.ndarray, neighbors: int | None = None) -> np.ndarray:
         feature = kernel_feature_vector_from_input(item, self.feature_names)
-        feature_std = (feature - self.feature_mu) / self.feature_sd
-        d2 = np.sum((self.train_features_std - feature_std[None, :]) ** 2, axis=1)
+        train = self._features_for_band() if item.peak_reference == "50_200" else self.train_features_std
+        # Absolute azimuth is constant in the public ring library. Keep shower-plane azimuth.
+        omit = np.array([name in ("phi_sin", "phi_cos") and sd < 1e-9
+                         for name, sd in zip(self.feature_names, self.feature_sd)])
+        query = np.divide(feature-self.feature_mu, self.feature_sd,
+                          out=np.zeros_like(feature), where=~omit)
+        delta = train - query
+        delta[:, omit] = 0.
+        d2 = np.sum(delta * delta, axis=1)
         k = max(1, min(int(neighbors or self.default_neighbors), len(d2)))
         idx = np.argpartition(d2, k - 1)[:k]
         local_d2 = d2[idx]
@@ -210,7 +234,7 @@ def kernel_feature_vector_from_input(item: WaveformInput, feature_names: tuple[s
     if not np.isfinite(angle_to_b):
         angle_to_b = 90.0
     values = {
-        "log10_peak": np.log10(max(float(item.peak_uv_m), 1e-12)),
+        "log10_peak": np.log10(max(float(item.reference_energy_peak), 1e-12)),
         "log1p_rho": np.log1p(max(float(item.rho_shower_m), 0.0)),
         "off_axis": off_axis,
         "off_axis2": off_axis * off_axis,
